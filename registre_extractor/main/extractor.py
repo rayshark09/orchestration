@@ -7,6 +7,8 @@ import base64
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, create_model
+from google import genai
+from google.genai import types
 from openai import OpenAI
 
 from fastapi import FastAPI, HTTPException
@@ -114,53 +116,18 @@ def _build_row_model(columns: list[tuple[str, ColumnType]]) -> type[BaseModel]:
     return create_model("LedgerRow", **fields)
 
 
-def extract_ledger_rows(
-    image_bytes: bytes,
-    mime_type: str,
-    schema_map: dict[str, str],
-) -> dict:
-    """
-    Extrait les lignes d'une image de registre manuscrit selon un schéma {"header": "type"}.
-    Retourne {"schema": {...}, "rows": [...]}.
-    """
-
-    columns = normalize_schema(schema_map)
-# row_model = _build_row_model(columns)
-
-# class LedgerExtraction(BaseModel):
-#     rows: list[row_model]
-
-    schema_dict = [{"header":header, "type": col_type} for header, col_type in columns]
-    prompt = (
-        "Tu extrais les lignes d'un registre manuscrit à partir d'une image.\n"
-        f"Schéma cible (objet clé -> type) : {json.dumps(schema_dict, ensure_ascii=False)}\n"
-        "Les colonnes sur l'image peuvent être dans un ordre différent du schéma ou partiellement "
-        "mais si tu ne vois pas de header de colonne dans l'image considère que le schéma est ordonnée"
-        "désordonnées : associe chaque valeur au bon nom de colonne selon le contexte de la "
-        "colonne et de la ligne.\n"
-        "Règles strictes :\n"
-        "- Retourne uniquement un JSON conforme au schéma demandé.\n"
-        "- Respecte le type déclaré ('number' sans espace ni devise).\n"
-        "- Pour les colonnes de type number ne mets aucun caractères autres que les nombres.\n"
-        "- Si tu as des ambiguités pour choisir entre le 7 et le signe + dans le cas des nombres, privilegie le 7.\n"
-        "- Le type date represente une date au format YYYY-MM-DD ou DD-MM-YYYY ou MM-DD-YYYY. \n"
-        "- Le type heure c'est pour l'heure.\n"
-        "- Si une ligne est raturé ou rayé de manière explicite ne la considère pas. \n"
-        "- Si un mot est rayée dans le sens ou on exprime une erreur ne le considère pas non plus \n"
-        "- Si une cellule est illisible, raturée, absente ou ambiguë, mets null. N'invente jamais rien.\n"
-        "- Ignore les lignes vides ou les totaux généraux hors lignes de détail."
-    )
-
+def openai_api_call(image_bytes, api_key, base_url, model,
+                    prompt, mime_type, columns):
     b64_image = base64.b64encode(image_bytes).decode("utf-8")
     data_url = f"data:{mime_type};base64,{b64_image}"
 
     client = OpenAI(
-        api_key=os.environ.get("XAI_API_KEY1"),
-        base_url=os.environ.get("BASE_URL"),
+        api_key=api_key,
+        base_url=base_url,
     )
 
     completion = client.chat.completions.create(
-        model=os.environ.get("MODEL"),
+        model=model,
         messages=[
             {
                 "role": "user",
@@ -179,7 +146,88 @@ def extract_ledger_rows(
 
     content = completion.choices[0].message.content or "{}"
     parsed = json.loads(content)
+    if hasattr(parsed, "error"):
+        raise ValueError("L'image soumis n'est pas valide")
     sanitized = sanitize_rows(parsed, columns)
+
+    return sanitized
+
+
+def genai_api_call(image_bytes, api_key, model, prompt, mime_type,
+                    columns):
+    row_model = _build_row_model(columns)
+
+    class LedgerExtraction(BaseModel):
+        rows: list[row_model]
+
+    client = genai.Client(api_key=api_key)
+
+    response = client.models.generate_content(
+        model=model,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=LedgerExtraction,
+            temperature=0,
+        ),
+    )
+
+    parsed = json.loads(response.text)
+    print(parsed)
+    if hasattr(parsed, "error"):
+        raise ValueError("L'image soumis n'est pas valide")
+    sanitized = sanitize_rows(parsed.get("rows", []), columns)
+
+    return sanitized
+
+def extract_ledger_rows(
+    image_bytes: bytes,
+    mime_type: str,
+    schema_map: dict[str, str],
+    sdk: Literal["genai", "openai"],
+) -> dict:
+    """
+    Extrait les lignes d'une image de registre manuscrit selon un schéma {"header": "type"}.
+    Retourne {"schema": {...}, "rows": [...]}.
+    """
+
+    columns = normalize_schema(schema_map)
+
+
+    schema_dict = {header: col_type for header, col_type in columns}
+    prompt = (
+        "Tu extrais les lignes d'un registre manuscrit à partir d'une image.\n"
+        "Si l'image n'est pas un registre, n'est pas un tableau exploitable ignore arrete tout et retourne le JSON suivant {error: \"cette image n'est pas un registre\"},\n"
+        "Dans le cas ou l'image est un registre ou un tableau exploitable \n"
+        f"Schéma cible (objet clé -> type) : {json.dumps(schema_dict, ensure_ascii=False)}\n"
+        "Les colonnes sur l'image peuvent être dans un ordre différent du schéma ou partiellement "
+        "mais si tu ne vois pas de header de colonne dans l'image considère que le schéma est ordonnée \n"
+        "associe chaque valeur au bon nom de colonne selon le contexte de la colonne et de la ligne.\n"
+        "Règles strictes :\n"
+        "- Si l'image est un registre ou un tableau exploitable, retourne uniquement un JSON conforme au schéma demandé.\n"
+        "- Respecte le type déclaré ('number' sans espace ni devise).\n"
+        "- Pour les colonnes de type number ne mets aucun caractères autres que les nombres.\n"
+        "- Si tu as des ambiguités pour choisir entre le 7 et le signe + dans le cas des nombres, privilegie le 7.\n"
+        "- Le type date represente une date au format YYYY-MM-DD ou DD-MM-YYYY ou MM-DD-YYYY. \n"
+        "- Le type heure c'est pour l'heure.\n"
+        "- Si une ligne est raturé ou rayé de manière explicite ne la considère pas. \n"
+        "- Si un mot est rayée dans le sens ou on exprime une erreur ne le considère pas non plus \n"
+        "- Si une cellule est illisible, raturée, absente ou ambiguë, mets null. N'invente jamais rien.\n"
+        "- Ignore les lignes vides ou les totaux généraux hors lignes de détail."
+    )
+
+    if sdk=="genai":
+        sanitized = genai_api_call(image_bytes=image_bytes, 
+            api_key=os.environ.get("GOOGLE_API_KEY"), model=os.environ.get("GMODEL"),
+            prompt=prompt, mime_type=mime_type, columns=columns)
+    if sdk=="openai":
+        sanitized = openai_api_call(image_bytes=image_bytes, 
+            api_key=os.environ.get("XAI_API_KEY"), base_url=os.environ.get("BASE_URL"),
+            model=os.environ.get("OMODEL"), prompt=prompt, mime_type=mime_type, 
+            columns=columns)
     return {
         "schema": schema_dict,
         "rows": sanitized,

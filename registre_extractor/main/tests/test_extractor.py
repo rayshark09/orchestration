@@ -74,31 +74,26 @@ def test_write_results_to_csv(tmp_path):
         ["Sucre", ""],
     ]
 
-
+#***************** Version pour le sdk google genai ****************************
 def test_extract_ledger_rows_mocked():
-    fake_completion = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    content=json.dumps({
-                        "rows": [
-                            {"Article": "Pain", "Montant": "200"},
-                            {"Article": "Lait", "Montant": "raturé"},
-                        ]
-                    })
-                )
-            )
-        ]
+    fake_llm_response = SimpleNamespace(
+        text=json.dumps({
+            "rows": [
+                {"Article": "Pain", "Montant": "200"},
+                {"Article": "Lait", "Montant": "raturé"},
+            ]
+        })
     )
 
-    with patch("main.extractor.OpenAI") as mock_openai_cls:
-        mock_client = mock_openai_cls.return_value
-        mock_client.chat.completions.create.return_value = fake_completion
+    with patch("main.extractor.genai.Client") as mock_client_cls:
+        mock_client = mock_client_cls.return_value
+        mock_client.models.generate_content.return_value = fake_llm_response
 
         res = extract_ledger_rows(
             image_bytes=b"fake-image-bytes",
             mime_type="image/jpeg",
             schema_map={"Article": "string", "Montant": "number"},
+            sdk="genai"
         )
 
     assert res == {
@@ -111,19 +106,13 @@ def test_extract_ledger_rows_mocked():
 
 
 def test_fastapi_extract_endpoint():
-    fake_completion = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    content=json.dumps({"rows": [{"Article": "Eau", "Montant": 1000}]})
-                )
-            )
-        ]
+    fake_llm_response = SimpleNamespace(
+        text=json.dumps({"rows": [{"Article": "Eau", "Montant": 1000}]})
     )
 
-    with patch("main.extractor.OpenAI") as mock_openai_cls:
-        mock_client = mock_openai_cls.return_value
-        mock_client.chat.completions.create.return_value = fake_completion
+    with patch("main.extractor.genai.Client") as mock_client_cls:
+        mock_client = mock_client_cls.return_value
+        mock_client.models.generate_content.return_value = fake_llm_response
 
         client = TestClient(app)
         b64 = base64.b64encode(b"img-data").decode("utf-8")
@@ -141,3 +130,73 @@ def test_fastapi_extract_endpoint():
         "schema": {"Article": "string", "Montant": "number"},
         "rows": [{"Article": "Eau", "Montant": 1000}],
     }
+
+#***************** Version pour le sdk OpenAI ****************************
+
+# def test_extract_ledger_rows_mocked():
+#     fake_completion = SimpleNamespace(
+#         choices=[
+#             SimpleNamespace(
+#                 message=SimpleNamespace(
+#                     content=json.dumps(
+#                         [
+#                             {"Article": "Pain", "Montant": "200"},
+#                             {"Article": "Lait", "Montant": "raturé"},
+#                         ]
+#                     )
+#                 )
+#             )
+#         ]
+#     )
+
+#     with patch("main.extractor.OpenAI") as mock_openai_cls:
+#         mock_client = mock_openai_cls.return_value
+#         mock_client.chat.completions.create.return_value = fake_completion
+
+#         res = extract_ledger_rows(
+#             image_bytes=b"fake-image-bytes",
+#             mime_type="image/jpeg",
+#             schema_map={"Article": "string", "Montant": "number"},
+#             sdk="openai"
+#         )
+
+#     assert res == {
+#         "schema": {"Article": "string", "Montant": "number"},
+#         "rows": [
+#             {"Article": "Pain", "Montant": 200},
+#             {"Article": "Lait", "Montant": None},
+#         ],
+#     }
+
+
+# def test_fastapi_extract_endpoint():
+#     fake_completion = SimpleNamespace(
+#         choices=[
+#             SimpleNamespace(
+#                 message=SimpleNamespace(
+#                     content=json.dumps([{"Article": "Eau", "Montant": 1000}])
+#                 )
+#             )
+#         ]
+#     )
+
+#     with patch("main.extractor.OpenAI") as mock_openai_cls:
+#         mock_client = mock_openai_cls.return_value
+#         mock_client.chat.completions.create.return_value = fake_completion
+
+#         client = TestClient(app)
+#         b64 = base64.b64encode(b"img-data").decode("utf-8")
+#         response = client.post(
+#             "/extract",
+#             json={
+#                 "image_base64": b64,
+#                 "mime_type": "image/jpeg",
+#                 "schema": {"Article": "string", "Montant": "number"},
+#             },
+#         )
+
+#     assert response.status_code == 200
+#     assert response.json() == {
+#         "schema": {"Article": "string", "Montant": "number"},
+#         "rows": [{"Article": "Eau", "Montant": 1000}],
+#     }

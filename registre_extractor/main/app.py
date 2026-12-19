@@ -8,6 +8,8 @@ from main.extractor import extract_ledger_rows, write_results_to_csv
 
 logger = logging.getLogger(__name__)
 
+SDK="genai"
+
 app = FastAPI(title="registre_extractor MVP API")
 
 # Autorise les appels depuis un front-end local ou une page de démo
@@ -21,7 +23,7 @@ app.add_middleware(
 
 class ExtractRequest(BaseModel):
     image_base64: str = Field(..., min_length=1)
-    mime_type: str = "image/jpeg"
+    mime_type: str
     schema_map: dict[str, str] = Field(..., alias="schema")
 
     model_config = {"validate_by_name": True, "validate_by_alias":True}
@@ -48,8 +50,11 @@ def extract(payload: ExtractRequest):
             image_bytes=image_bytes,
             mime_type=payload.mime_type,
             schema_map=payload.schema_map,
+            sdk=SDK
         )
+            
         _ = write_results_to_csv(results)
+        
 
         return results
     except ValueError as exc:
